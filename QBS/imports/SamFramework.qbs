@@ -25,7 +25,7 @@ ArmMcuProduct
 
     //A frameworkhoz adott FreeRTOS forrasok eleresi utja. A QBS-ben megtortenik
     //annak felderitese, es a forrasok hozzaadas
-    property path freeRTOS_Path: mywayPath+"Thirdparty/FreeRTOS/"
+    property path freeRTOS_Path: FileInfo.joinPaths(mywayPath, "Thirdparty/FreeRTOS")
     //FreeRTOS eseten alkalmazando memoria managger verzioja.
     //https://www.freertos.org/a00111.html
     property string memManagerVerison: project.memManagerVerison

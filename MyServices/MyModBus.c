@@ -30,6 +30,9 @@ static void MyModBus_uart_txDone_cb(void* callbackData);
 //Uj adat a bemeneti RxFifo-ban. fel kell dolgozni
 #define NOTIFY__RX                      (1 << 2)
 
+//A teljes valasz atviteli idejen feluli tartalek a kuldesi megszakitasokra.
+#define MYMODBUS_TX_MARGIN_MS           20u
+
 //------------------------------------------------------------------------------
 //service kezdeti inicializalasa
 void MyModBus_init(MyModBus_t* this, const MyModbus_Config_t* cfg)
@@ -150,22 +153,38 @@ static void MyModBus_uart_txDone_cb(void* callbackData)
 
 }
 //------------------------------------------------------------------------------
-//Adattartalom kiirasa az uarton.
-//A rutin bevarja, amig az uarton az osszes adat kimegy
+//Valasz kiirasa az UART-on hataridovel.
+//Megvarja a driver visszajelzeset, vagy megszakitja a kuldest idotullepeskor.
 static status_t MyModBus_send(MyModBus_t* this, uint8_t* data, uint32_t length)
 {
+    uint32_t bitRate=this->uart.bitRate;
+    uint32_t timeoutMs=MYMODBUS_TX_MARGIN_MS;
+    if (bitRate != 0u)
+    {
+        //A valasz atviteli ideje, 11 bit/byte-tal es felfele kerekitve.
+        timeoutMs += (length * 11000u + (uint64_t)bitRate - 1u) / bitRate;
+    }
+    TickType_t timeout=pdMS_TO_TICKS(timeoutMs) + 1u;
 
-    status_t status;
-    //Uzenet kuldese a sorosporton...
-    status=MyUart_sendNonBlocking(  &this->uart,
+    //A valasz atadasa a megszakitasbol mukodo UART-adonak.
+    status_t status=MyUart_sendNonBlocking(&this->uart,
                                     data,
                                     length,
                                     MyModBus_uart_txDone_cb,
                                     this);
     if (status) return status;
 
-    //varakozas arra, hogy a tartalom kimenjen az uarton
-    xSemaphoreTake(this->sendDoneSemaphore, portMAX_DELAY);
+    //A driver visszajelzesere csak a szamitott hataridoig varunk.
+    if (xSemaphoreTake(this->sendDoneSemaphore, timeout) != pdTRUE)
+    {
+        //A kuldes lezarasa utan a driver mar nem jelezhet erre a valaszra.
+        MyUart_abortSend(&this->uart);
+
+        //Az idotullepes es a lezaras kozott meg beerkezhetett egy jelzes.
+        //A kovetkezo kuldes elott ezt a jelzest el kell dobni.
+        (void)xSemaphoreTake(this->sendDoneSemaphore, 0);
+        return kStatus_Timeout;
+    }
 
     return kStatus_Success;
 }
@@ -857,9 +876,7 @@ static void MyModBus_sendResponse(MyModBus_t* this)
       printf("\n");
     #endif
 
-    //Uzenet kuldese a sorosporton...
-    //A hivott rutin addig nem ter vissza, amig az ossze byte ki nem ment a
-    //soros vonalon...
-    MyModBus_send(this, this->txFrame.buff, responseLength);
+    //A valasz megkiserlese utan a taszk visszaterhet a keresek fogadasahoz.
+    (void)MyModBus_send(this, this->txFrame.buff, responseLength);
 }
 //------------------------------------------------------------------------------
