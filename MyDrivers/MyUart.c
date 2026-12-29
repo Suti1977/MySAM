@@ -323,6 +323,34 @@ status_t MyUart_sendNonBlocking(MyUart_t* uart,
     return kStatus_Success;
 }
 //------------------------------------------------------------------------------
+//Blokkos UART-kuldes megszakitasa.
+//Elengedi a kuldesi buffert es torli a befejezesi callbacket. A mar
+//periferiara irt byte-ok meg kimehetnek, a vetel tovabb mukodik.
+void MyUart_abortSend(MyUart_t* uart)
+{
+    SercomUsart* hw=&uart->sercom.hw->USART;
+
+    //A DRE kiszolgalo nem hasznalhatja a buffert vagy a callbacket torleskor.
+    MY_ENTER_CRITICAL();
+    if (uart->tx.blockSending)
+    {
+        hw->INTENCLR.reg=SERCOM_USART_INTENCLR_DRE;
+        __DSB();
+        uart->tx.leftByteCount=0;
+        uart->tx.dataPtr=NULL;
+        uart->tx.doneFunc=NULL;
+        uart->tx.doneFunc_callbackData=NULL;
+        uart->tx.blockSending=false;
+
+        //A kulon regisztralt kimeneti FIFO kiszolgalasa folytatodhat.
+        if (uart->tx.txFifo)
+        {
+            hw->INTENSET.reg=SERCOM_USART_INTENSET_DRE;
+        }
+    }
+    MY_LEAVE_CRITICAL();
+}
+//------------------------------------------------------------------------------
 //Uartra adat kuldese a kimeneti fifo-n keresztul.
 //FONTOS! a kimeneti fifot elotte regisztralni kell!!!
 status_t MyUart_sendByte(MyUart_t* uart, uint8_t data)
@@ -365,15 +393,26 @@ void MyUart_service(MyUart_t* uart)
 
         if ((hw->INTFLAG.bit.ERROR))
         {   //Valamilyen hiba van a sorosporton
-
-
-            //Hiba jelzo callback meghivasa
+            //A callback meg a torles elott olvashatja a hibabiteket.
             if (uart->errorFunc)
             {
                 uart->errorFunc(hw, uart->callbackData);
             }
 
-            //Hiba jelzo msz flag torlese
+            //Hiba utan uritsuk a veteli puffert, hogy a hibas adatok ne
+            //jussanak a vevo callbackhez.
+            while (hw->INTFLAG.bit.RXC)
+            {
+                (void)hw->DATA.reg;
+            }
+
+            //A SERCOM kulon torli a STATUS hibabitjeit es az IRQ jelzest.
+            //Mindket regiszterben egyes irasa torli a kijelolt biteket.
+            hw->STATUS.reg=SERCOM_USART_STATUS_PERR |
+                           SERCOM_USART_STATUS_FERR |
+                           SERCOM_USART_STATUS_BUFOVF |
+                           SERCOM_USART_STATUS_ISF |
+                           SERCOM_USART_STATUS_COLL;
             hw->INTFLAG.reg=SERCOM_USART_INTFLAG_ERROR;
 
             wasIT=1;

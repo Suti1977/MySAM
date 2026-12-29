@@ -160,6 +160,11 @@ status_t MyUart_sendNonBlocking(MyUart_t* uart,
                                 MyUart_txDoneFunc_t* doneFunc,
                                 void* doneCallbackData);
 
+//Blokkos UART-kuldes megszakitasa.
+//Elengedi a kuldesi buffert es torli a befejezesi callbacket. A mar
+//periferiara irt byte-ok meg kimehetnek, a vetel tovabb mukodik.
+void MyUart_abortSend(MyUart_t* uart);
+
 //Uartra adat kuldese a kimeneti fifo-n keresztul.
 //FONTOS! a kimeneti fifot elotte regisztralni kell!!!
 status_t MyUart_sendByte(MyUart_t* uart, uint8_t data);
