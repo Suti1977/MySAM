@@ -28,6 +28,9 @@
 #define MyOWI_TX_BIT1_LOW_TIMED    1
 #endif
 
+//A buszresetre es a megszakitasok kesesere hagyott tartalek ezredmasodpercben.
+#define MYOWI_TRANSACTION_MARGIN_MS    20u
+
 
 static void MyOWI_initTC(MyOWI_Driver_t* driver,
                                 const MyOWI_DriverConfig_t* cfg);
@@ -166,14 +169,25 @@ static inline void MyOWI_startTimer(MyOWI_Driver_t* driver,
 //[INTERRUPTBAN FUT!]
 void MyOWI_service(MyOWI_Driver_t* driver)
 {
+    TcCount16* hw=&driver->tc.hw->COUNT16;
+
+    //Csak az aktualis timeresemeny leptetheti a tranzakcio allapotgepet.
+    if ((hw->INTFLAG.reg & TC_INTFLAG_OVF)==0u)
+    {
+        return;
+    }
+
   #ifdef MyOWI_IRQ_TRACE
     MyGPIO_set(MyOWI_IRQ_TRACE_PIN);
   #endif
     //megszkitasi flag torlese
-    driver->tc.hw->COUNT16.INTFLAG.reg = TC_INTFLAG_OVF;
+    hw->INTFLAG.reg=TC_INTFLAG_OVF;
 
-    //A kijelolt akcio/allapot kiszolgalo fuggvenyere ugrik
-    driver->stateFunc((struct MyOWI_Driver_t*) driver);
+    //Lezart tranzakciohoz mar nem tartozik futtathato allapot.
+    if (driver->stateFunc)
+    {
+        driver->stateFunc((struct MyOWI_Driver_t*)driver);
+    }
 
   #ifdef MyOWI_IRQ_TRACE
     MyGPIO_clr(MyOWI_IRQ_TRACE_PIN);
@@ -455,11 +469,35 @@ static void MyOWI_mState_byteReaded(MyOWI_Driver_t* driver)
 //Folyamat vegen meghivodo allapot.
 static void MyOWI_mState_end(MyOWI_Driver_t* driver)
 {
+    //Egy kesoi timerjelzes mar nem fejezheti be ujra a tranzakciot.
+    driver->stateFunc=NULL;
+
     //Jelzes a varakozo taszknak, hogy befejezodtek a muveletek a megszakitasban
     #ifdef USE_FREERTOS
     xSemaphoreGiveFromISR(driver->doneSemaphore, NULL);
     #endif //USE_FREERTOS
 }
+//------------------------------------------------------------------------------
+#ifdef USE_FREERTOS
+//Idotullepett 1-Wire tranzakcio megszakitasa.
+//Letiltja az idozito IRQ-jat, elengedi a vonalat es eldobja a kesoi jelzest.
+static void MyOWI_abortTransaction(MyOWI_Driver_t* driver)
+{
+    TcCount16* hw=&driver->tc.hw->COUNT16;
+
+    //A megszakitas mar nem erhet hozza a hivo puffereihez.
+    MyTC_disableIrq(&driver->tc);
+    driver->stateFunc=NULL;
+    hw->CTRLBSET.reg=TC_CTRLBSET_CMD_STOP;
+    __DSB();
+
+    //A buszvezetek egy felbeszakadt impulzus utan alacsonyban maradhatott.
+    driver->wireConfig.releaseWireFunc();
+
+    //A befejezes az idotullepes es az IRQ tiltasa kozott meg beerkezhetett.
+    (void)xSemaphoreTake(driver->doneSemaphore, 0);
+}
+#endif //USE_FREERTOS
 //------------------------------------------------------------------------------
 
 //------------------------------------------------------------------------------
@@ -467,7 +505,7 @@ static void MyOWI_mState_end(MyOWI_Driver_t* driver)
 //                              API
 //------------------------------------------------------------------------------
 //Single-Wire (OWI) tranzakcio vegzese.
-//A fuggveny blokkolja a hivo oldalt, mig a tranzakcioval nem vegez.
+//FreeRTOS alatt megvarja a befejezest, vagy idotullepeskor elengedi a buszt.
 status_t MyOWI_transaction(MyOWI_Wire_t* wire,
                                 const MyOWI_transaction_t* transaction)
 {
@@ -477,6 +515,24 @@ status_t MyOWI_transaction(MyOWI_Wire_t* wire,
     //azok egyidoben torteno eleresenek a kizarasa. --> kell a mutex.
     #ifdef USE_FREERTOS
     xSemaphoreTake(driver->mutex, portMAX_DELAY);
+
+    //Az elozo STOP parancsnak be kell fejezodnie az uj inditas elott.
+    TcCount16* hw=&driver->tc.hw->COUNT16;
+    if (hw->SYNCBUSY.reg != 0u)
+    {
+        vTaskDelay(1);
+        if (hw->SYNCBUSY.reg != 0u)
+        {
+            xSemaphoreGive(driver->mutex);
+            return kStatus_Timeout;
+        }
+    }
+
+    //A regi TC jelzes es az NVIC-ben fuggoben levo IRQ torlese, ebben a
+    //sorrendben. Az IRQ-t az idotullepes letilthatta, ezert ujra engedelyezzuk.
+    hw->INTFLAG.reg=TC_INTFLAG_OVF;
+    __DSB();
+    MyTC_enableIrq(&driver->tc);
     #endif //USE_FREERTOS
 
     //driver szamara beallitjuk azt a wire-t, amit kezelnie kell
@@ -502,7 +558,18 @@ status_t MyOWI_transaction(MyOWI_Wire_t* wire,
 
     //varakozas arra, hogy a folyamat befejezodjon...
     #ifdef USE_FREERTOS
-    xSemaphoreTake(driver->doneSemaphore, portMAX_DELAY);
+    //Az irasi es az olvasasi idoreshez is 1 ms/byte felso becslest hasznalunk.
+    uint32_t byteCount=(uint32_t)transaction->tx1Length +
+                       transaction->tx2Length + transaction->rxLength;
+    TickType_t timeout=pdMS_TO_TICKS(MYOWI_TRANSACTION_MARGIN_MS + byteCount)
+                       + 1u;
+    if (xSemaphoreTake(driver->doneSemaphore, timeout) != pdTRUE)
+    {
+        //A kozos idozitot es a vonalat meg a mutex feloldasa elott lezarjuk.
+        MyOWI_abortTransaction(driver);
+        xSemaphoreGive(driver->mutex);
+        return kStatus_Timeout;
+    }
     #endif //USE_FREERTOS
     //Megszakitasban keletkezett statuszkoddal terunk vissza.
     status=driver->asyncStatus;

@@ -246,7 +246,7 @@ void MyOWI_createWire(MyOWI_Wire_t* wire,
 void MyOWI_service(MyOWI_Driver_t* driverv);
 
 //Single-Wire (OWI) tranzakcio vegzese.
-//A fuggveny blokkolja a hivo oldalt, mig a tranzakcioval nem vegez.
+//FreeRTOS alatt megvarja a befejezest, vagy idotullepeskor elengedi a buszt.
 status_t MyOWI_transaction(MyOWI_Wire_t* wire,
                                 const MyOWI_transaction_t* transaction);
 //------------------------------------------------------------------------------
