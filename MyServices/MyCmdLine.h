@@ -13,6 +13,13 @@
 #define MY_CMDLINE_MAX_ARGUMENTS_COUNT     8
 #endif
 
+// A terminal szelessege. Az utolso oszlopot uresen hagyjuk a sortores miatt.
+#ifndef MY_CMDLINE_TERMINAL_COLUMNS
+#define MY_CMDLINE_TERMINAL_COLUMNS 80U
+#endif
+
+typedef struct MyCmdLine_CmdTable MyCmdLine_CmdTable_t;
+
 //------------------------------------------------------------------------------
 //karakter kiirasat megvalosito callback funkcio prototipusa
 typedef void MyCmdLine_putCharFunc_t(char c, void* userData);
@@ -56,8 +63,22 @@ typedef struct
     //Prompt eseten kiirando string
     const char* promptString;
     //A parancsertelmezohoz tartozo parancs tablazatra mutat
-    const struct MyCmdLine_CmdTable_t* cmdTable;
+    const MyCmdLine_CmdTable_t* cmdTable;
+
+    // Az alkalmazas altal lefoglalt, opcionalis parancselozmeny tarolo.
+    char* historyBuffer;
+    // A tarolo merete bajtban. Nulla meretnel nincs parancselozmeny.
+    uint32_t historyBufferSize;
 }MyCmdLine_Config_t;
+//------------------------------------------------------------------------------
+// A terminal altal kuldott escape szekvencia feldolgozasi allapota.
+typedef enum
+{
+    kMyCmdLine_escapeNone,
+    kMyCmdLine_escapeStart,
+    kMyCmdLine_escapeCsi,
+    kMyCmdLine_escapeSs3
+} MyCmdLine_EscapeState_t;
 //------------------------------------------------------------------------------
 //Cmd valtozoi
 typedef struct
@@ -72,6 +93,26 @@ typedef struct
     //A parancssor hossza. Ennyi karakter van a bufferben.
     //A buffert is evvel indexeljuk
     uint32_t lineLength;
+
+    // A kurzor helye a szerkesztett sor elso karakterehez kepest.
+    uint32_t cursor;
+    // A terminalon megjelenitett sorszakasz elso karakterenek indexe.
+    uint32_t viewStart;
+    // A legregebbi tarolt parancs elso bajtjanak fizikai helye.
+    uint32_t historyStart;
+    // A tarolt sorok es lezaro nullak egyuttes hossza.
+    uint32_t historyUsed;
+    // A felidezett sor eltolasa a FIFO elejetol. A FIFO vege az uj sor.
+    uint32_t historyOffset;
+
+    // A bejovo terminalszekvencia jelenlegi allapota.
+    MyCmdLine_EscapeState_t escapeState;
+    // Nulla, amig nincs parameter. Egyebkent az elso parameter karaktere.
+    uint8_t escapeParameter;
+    // Ismeretlen vagy osszetett parameterezest ezzel hagyunk figyelmen kivul.
+    bool escapeUnsupported;
+    // CR utan a kozvetlenul erkezo LF ugyanahhoz az Enterhez tartozik.
+    bool swallowLf;
 
     //A parzolt argumentumok/szavak leiroi.A 0. indexen maga a parancs talalhato
     MyCmdLine_Argument_t args[MY_CMDLINE_MAX_ARGUMENTS_COUNT];
@@ -91,7 +132,7 @@ typedef struct
 typedef void MyCmdLine_Func_t(MyCmdLine_t* cmd);
 //------------------------------------------------------------------------------
 //Parancseretlmezo altal ismert parancstablazaton beluli bejegyzesek felepitese
-typedef struct
+struct MyCmdLine_CmdTable
 {
     //Parancs string
     const char* cmdStr;
@@ -101,7 +142,7 @@ typedef struct
     uint8_t maxArgumentsCount;
     //A parancshoz tartozo callback rutin, mely egyezeskor meghivasra kerul
     MyCmdLine_Func_t* cmdFunc;
-} MyCmdLine_CmdTable_t;
+};
 //------------------------------------------------------------------------------
 //Nehany karakter ascci kodjanak definialasa
 #define CHAR_SPACE 			(char)' '
@@ -113,10 +154,9 @@ typedef struct
 //Parancssor kezdeti inicializalasa es konfiguralasa
 void MyCmdLine_init(MyCmdLine_t* cmd, const MyCmdLine_Config_t* config);
 
-//Parancssor etetese uj karakterekkel. Ha entert kap, akkor a bufferben addig
-//tarolt parancssort elkezdi felertelmezni, es a regisztralt parancsokat
-//meghivni.
-void MyCmdLine_feeding(MyCmdLine_t* cmd, char new_char);
+// Feldolgoz egy bemeneti bajtot. A CR, LF es CRLF egyarant sorvege.
+// ANSI/VT100 billentyuszekvenciakkal szerkesztheto es felidezheto a sor.
+void MyCmdLine_feeding(MyCmdLine_t* cmd, char newChar);
 
 //Prompt kiirasa a konzolra
 void MyCmdLine_putPrompt(MyCmdLine_t* cmd);
